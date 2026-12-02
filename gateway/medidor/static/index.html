@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Medidor T161</title>
+<style>
+  :root { --bg:#f4f5f7; --card:#fff; --text:#1c2230; --muted:#667085; --line:#e3e6ea; --ok:#1a7f4b; --bad:#c0392b; --warn:#b7791f; --accent:#2563eb; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#12151b; --card:#1b2029; --text:#e6e9ef; --muted:#98a2b3; --line:#2b313c; --ok:#3ecf8e; --bad:#ff6b6b; --warn:#f6c453; --accent:#6ea8ff; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.4 system-ui, sans-serif; }
+  main { max-width:960px; margin:0 auto; padding:16px; display:grid; gap:16px; }
+  h1 { font-size:20px; margin:0; }
+  h2 { font-size:15px; margin:0 0 12px; color:var(--muted); font-weight:600; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; }
+  .row { display:flex; flex-wrap:wrap; gap:24px; align-items:flex-end; }
+  .big { font-size:34px; font-weight:700; font-variant-numeric:tabular-nums; }
+  .muted { color:var(--muted); font-size:13px; }
+  .pill { display:inline-block; padding:2px 10px; border-radius:99px; font-size:13px; font-weight:600; border:1px solid currentColor; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); } .warn { color:var(--warn); }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th, td { text-align:right; padding:6px 8px; border-bottom:1px solid var(--line); }
+  th:first-child, td:first-child { text-align:left; }
+  svg { width:100%; height:160px; display:block; }
+  form { display:grid; grid-template-columns:repeat(auto-fill, minmax(200px, 1fr)); gap:12px; }
+  label { display:grid; gap:4px; font-size:13px; color:var(--muted); }
+  input, select { font:inherit; padding:7px 9px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--text); }
+  label.check { display:flex; align-items:center; gap:8px; }
+  .actions { grid-column:1 / -1; display:flex; gap:12px; align-items:center; }
+  button { font:inherit; padding:8px 16px; border-radius:6px; border:0; background:var(--accent); color:#fff; cursor:pointer; }
+  .scroll { overflow-x:auto; }
+</style>
+</head>
+<body>
+<main>
+  <div class="row" style="justify-content:space-between">
+    <h1>Medidor T161</h1>
+    <span id="conn" class="pill warn">conectando…</span>
+  </div>
+
+  <section class="card">
+    <div class="row">
+      <div><div class="muted">Potência total do quadro</div><div class="big" id="total">–</div><div class="muted" id="readAt"></div></div>
+      <div><div class="muted">Servidor dos carregadores</div><div id="uplink" class="pill warn">–</div><div class="muted" id="uplinkInfo"></div></div>
+      <div><div class="muted">Disponível p/ carregadores</div><div class="big" id="avail">–</div><div class="muted" id="limits"></div></div>
+    </div>
+    <div class="muted bad" id="readError" style="margin-top:8px"></div>
+  </section>
+
+  <section class="card">
+    <h2>Potência total (kW)</h2>
+    <svg id="chart" viewBox="0 0 600 160" preserveAspectRatio="none"></svg>
+    <div class="muted" id="chartRange"></div>
+  </section>
+
+  <section class="card scroll">
+    <h2>Fases</h2>
+    <table>
+      <thead><tr><th></th><th>A</th><th>B</th><th>C</th><th>Total</th></tr></thead>
+      <tbody id="phases"></tbody>
+    </table>
+    <div class="muted" id="extra" style="margin-top:8px"></div>
+  </section>
+
+  <section class="card">
+    <h2>Configuração</h2>
+    <form id="cfg">
+      <label>Porta serial<input name="serial.port"></label>
+      <label>Baud rate<select name="serial.baudrate" data-num><option>2400</option><option>4800</option><option>9600</option><option>19200</option><option>38400</option></select></label>
+      <label>Paridade<select name="serial.parity"><option value="N">Nenhuma</option><option value="E">Par</option><option value="O">Ímpar</option></select></label>
+      <label>Stop bits<select name="serial.stopbits" data-num><option>1</option><option>2</option></select></label>
+      <label>Endereço Modbus do medidor<input name="meter.address" type="number" min="1" max="247" data-num></label>
+      <label>Intervalo de leitura (s)<input name="meter.poll_interval_s" type="number" min="1" max="25" step="1" data-num></label>
+      <label>Unidade da potência no medidor<select name="meter.power_unit"><option>W</option><option>kW</option></select></label>
+      <label class="check"><input type="checkbox" name="meter.invert_sign"> Inverter sinal (TC ao contrário)</label>
+      <label class="check"><input type="checkbox" name="meter.simulate"> Simular medidor (sem hardware)</label>
+      <label class="check"><input type="checkbox" name="charger.enabled"> Enviar ao servidor dos carregadores</label>
+      <label>URL do servidor dos carregadores<input name="charger.url" placeholder="http://192.168.0.10:8080"></label>
+      <div class="actions"><button type="submit">Salvar</button><span id="cfgMsg" class="muted"></span></div>
+    </form>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const fmt = (v, d = 1) => (typeof v === 'number' && isFinite(v) ? v.toFixed(d) : '–');
+const time = (t) => (t ? new Date(t * 1000).toLocaleTimeString('pt-BR') : '–');
+let history = [];
+
+function renderStatus(s) {
+  if (s.latest) renderReading(s.latest);
+  renderUplink(s.uplink, s.chargerEnabled);
+  $('readError').textContent = s.readError ? `Falha na leitura (${s.consecutiveFailures}x): ${s.readError}` : '';
+}
+
+function renderReading(r) {
+  $('total').textContent = fmt(r.totalKw, 2) + ' kW';
+  $('readAt').textContent = 'lido às ' + time(r.at);
+  $('readError').textContent = '';
+  const s = r.snapshot;
+  if (!s) return;
+  const cell = (v, d, unit) => `<td>${v === undefined ? '' : fmt(v, d) + (unit ? ' ' + unit : '')}</td>`;
+  const row = (name, o, d, unit) =>
+    `<tr><td>${name}</td>${cell(o.phaseA, d, unit)}${cell(o.phaseB, d, unit)}${cell(o.phaseC, d, unit)}${cell(o.total, d, unit)}</tr>`;
+  const kw = (o) => ({ phaseA: o.phaseA / 1000, phaseB: o.phaseB / 1000, phaseC: o.phaseC / 1000, total: o.total / 1000 });
+  const unitKw = document.querySelector('[name="meter.power_unit"]').value !== 'kW';
+  $('phases').innerHTML =
+    row('Tensão', s.voltage, 1, 'V') +
+    row('Corrente', s.current, 1, 'A') +
+    row('Potência ativa', unitKw ? kw(s.activePower) : s.activePower, 2, 'kW') +
+    row('Fator de potência', s.powerFactor, 2, '');
+  $('extra').textContent = `Tensão de linha AB ${fmt(s.voltage.lineAB)} V · BC ${fmt(s.voltage.lineBC)} V · CA ${fmt(s.voltage.lineCA)} V · Frequência ${fmt(s.frequencyHz, 2)} Hz · Energia ativa ${fmt(s.energy.activeDirectTotalKwh, 0)} kWh`;
+}
+
+function renderUplink(u, enabled) {
+  const el = $('uplink');
+  if (!enabled) { el.className = 'pill warn'; el.textContent = 'envio desligado'; $('uplinkInfo').textContent = ''; }
+  else if (u && u.lastError) { el.className = 'pill bad'; el.textContent = 'falhando'; $('uplinkInfo').textContent = u.lastError; }
+  else if (u && u.lastOkAt) { el.className = 'pill ok'; el.textContent = 'enviando'; $('uplinkInfo').textContent = 'último envio às ' + time(u.lastOkAt); }
+  else { el.className = 'pill warn'; el.textContent = 'aguardando'; $('uplinkInfo').textContent = ''; }
+  const a = u && u.allocation;
+  $('avail').textContent = a && enabled ? fmt(a.availableKw, 1) + ' kW' : '–';
+  $('limits').textContent = a && enabled && a.limits
+    ? Object.entries(a.limits).map(([id, kw]) => `${id}: ${kw} kW`).join(' · ') + (a.source ? ` (${a.source})` : '')
+    : '';
+}
+
+function renderChart() {
+  const svg = $('chart');
+  const pts = history.filter((p) => typeof p.totalKw === 'number');
+  if (pts.length < 2) { svg.innerHTML = ''; $('chartRange').textContent = ''; return; }
+  let lo = Math.min(...pts.map((p) => p.totalKw)), hi = Math.max(...pts.map((p) => p.totalKw));
+  if (hi - lo < 1) { hi += 0.5; lo -= 0.5; }
+  const t0 = pts[0].at, t1 = pts[pts.length - 1].at;
+  const x = (t) => ((t - t0) / (t1 - t0 || 1)) * 600;
+  const y = (v) => 150 - ((v - lo) / (hi - lo)) * 140;
+  const d = pts.map((p, i) => `${i ? 'L' : 'M'}${x(p.at).toFixed(1)},${y(p.totalKw).toFixed(1)}`).join('');
+  svg.innerHTML = `<path d="${d}" fill="none" stroke="var(--accent)" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
+  $('chartRange').textContent = `${time(t0)} – ${time(t1)} · mín ${fmt(lo, 1)} kW · máx ${fmt(hi, 1)} kW`;
+}
+
+function connect() {
+  const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+  ws.onopen = () => { $('conn').className = 'pill ok'; $('conn').textContent = 'ao vivo'; };
+  ws.onclose = () => { $('conn').className = 'pill bad'; $('conn').textContent = 'desconectado'; setTimeout(connect, 3000); };
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.type === 'status') renderStatus(m);
+    if (m.type === 'reading') {
+      renderReading(m);
+      renderUplink(m.uplink, cfg && cfg.charger.enabled);
+      history.push({ at: m.at, totalKw: m.totalKw });
+      if (cfg && history.length > cfg.history_size) history.shift();
+      renderChart();
+    }
+    if (m.type === 'error') $('readError').textContent = 'Falha na leitura: ' + m.error;
+  };
+}
+
+let cfg = null;
+function fillForm(c) {
+  cfg = c;
+  for (const el of $('cfg').elements) {
+    if (!el.name) continue;
+    const [a, b] = el.name.split('.');
+    const v = c[a][b];
+    if (el.type === 'checkbox') el.checked = !!v; else el.value = v;
+  }
+}
+
+$('cfg').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const patch = {};
+  for (const el of $('cfg').elements) {
+    if (!el.name) continue;
+    const [a, b] = el.name.split('.');
+    patch[a] = patch[a] || {};
+    patch[a][b] = el.type === 'checkbox' ? el.checked : el.hasAttribute('data-num') ? Number(el.value) : el.value;
+  }
+  const res = await fetch('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
+  const body = await res.json();
+  if (res.ok) { fillForm(body); $('cfgMsg').textContent = 'Salvo às ' + new Date().toLocaleTimeString('pt-BR'); $('cfgMsg').className = 'muted ok'; }
+  else { $('cfgMsg').textContent = body.error; $('cfgMsg').className = 'muted bad'; }
+});
+
+(async () => {
+  fillForm(await (await fetch('/api/config')).json());
+  history = await (await fetch('/api/history')).json();
+  renderChart();
+  connect();
+})();
+</script>
+</body>
+</html>

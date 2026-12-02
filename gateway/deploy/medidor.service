@@ -1,0 +1,15 @@
+[Unit]
+Description=Gateway do medidor T161 (RS485 -> servidor dos carregadores)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=medidor
+Group=dialout
+WorkingDirectory=/opt/medidor
+ExecStart=/opt/medidor/venv/bin/python -m medidor --config /opt/medidor/config.json
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
